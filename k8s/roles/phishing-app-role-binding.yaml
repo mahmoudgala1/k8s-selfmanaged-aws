@@ -1,0 +1,13 @@
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: phishing-app-rolebinding
+  namespace: phishing-app
+subjects:
+  - kind: User
+    name: phishing-app-user
+    apiGroup: rbac.authorization.k8s.io
+roleRef:
+  kind: Role
+  name: phishing-app-role
+  apiGroup: rbac.authorization.k8s.io
