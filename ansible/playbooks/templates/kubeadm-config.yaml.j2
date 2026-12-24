@@ -1,0 +1,14 @@
+apiVersion: kubeadm.k8s.io/v1beta4
+kind: ClusterConfiguration
+controlPlaneEndpoint: "{{ api_endpoint }}"
+networking:
+  podSubnet: "{{ pod_cidr }}"
+etcd:
+  external:
+    endpoints:
+{% for h in groups['etcd'] %}
+    - https://{{ hostvars[h].ansible_host }}:2379
+{% endfor %}
+    caFile: /etc/kubernetes/pki/etcd/ca.crt
+    certFile: /etc/kubernetes/pki/apiserver-etcd-client.crt
+    keyFile: /etc/kubernetes/pki/apiserver-etcd-client.key

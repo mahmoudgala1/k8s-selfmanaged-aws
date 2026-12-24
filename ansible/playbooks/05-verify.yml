@@ -1,0 +1,74 @@
+---
+# Step 5: check that the whole cluster is healthy.
+
+- name: Check etcd
+  hosts: etcd[0]
+  become: true
+
+  tasks:
+    - name: Read the etcd member table
+      ansible.builtin.shell: >-
+        crictl exec $(crictl ps -q --name etcd)
+        etcdctl {{ etcd_certs }} --endpoints https://127.0.0.1:2379
+        endpoint status --cluster -w table
+      register: etcd_table
+      changed_when: false
+
+    - name: Check for 3 members and exactly 1 leader
+      ansible.builtin.assert:
+        that:
+          - etcd_table.stdout_lines | select('search', 'https://') | list | length == 3
+          - etcd_table.stdout_lines | select('search', ' true ') | list | length == 1
+        success_msg: "etcd has 3 members and 1 leader"
+        fail_msg: "etcd is not healthy, see the table above"
+
+    - name: Print the table
+      ansible.builtin.debug:
+        msg: "{{ etcd_table.stdout_lines }}"
+
+- name: Check Kubernetes
+  hosts: control_plane[0]
+  become: true
+  environment:
+    KUBECONFIG: /etc/kubernetes/admin.conf
+
+  tasks:
+    - name: Wait until every node is Ready
+      ansible.builtin.shell: kubectl get nodes --no-headers | awk '$2 != "Ready"' | wc -l
+      register: not_ready
+      until: not_ready.stdout | trim == "0"
+      retries: 30
+      delay: 10
+      changed_when: false
+
+    - name: Count the nodes
+      ansible.builtin.shell: kubectl get nodes --no-headers | wc -l
+      register: node_count
+      changed_when: false
+
+    - name: Check that all control planes and workers joined
+      ansible.builtin.assert:
+        that: (node_count.stdout | trim | int) == (groups['control_plane'] | length + groups['workers'] | length)
+        success_msg: "All {{ node_count.stdout | trim }} nodes are Ready"
+
+    - name: List nodes
+      ansible.builtin.command: kubectl get nodes -o wide
+      register: nodes_out
+      changed_when: false
+
+    - name: List system pods
+      ansible.builtin.command: kubectl get pods -n kube-system -o wide
+      register: pods_out
+      changed_when: false
+
+    - name: API server readiness checks
+      ansible.builtin.shell: kubectl get --raw='/readyz?verbose' | tail -n 8
+      register: readyz
+      changed_when: false
+
+    - name: Show the results
+      ansible.builtin.debug:
+        msg:
+          - "{{ nodes_out.stdout_lines }}"
+          - "{{ pods_out.stdout_lines }}"
+          - "{{ readyz.stdout_lines }}"

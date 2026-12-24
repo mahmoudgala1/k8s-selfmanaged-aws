@@ -1,0 +1,7 @@
+---
+# Builds the whole cluster. Run from this folder:  ansible-playbook site.yml
+- import_playbook: playbooks/01-prepare-nodes.yml
+- import_playbook: playbooks/02-etcd.yml
+- import_playbook: playbooks/03-control-plane.yml
+- import_playbook: playbooks/04-workers.yml
+- import_playbook: playbooks/05-verify.yml

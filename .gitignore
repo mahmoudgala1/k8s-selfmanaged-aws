@@ -1,2 +1,4 @@
 .gitignore
 Kubernetes Project.pdf
+.artifacts/
+*.retry
