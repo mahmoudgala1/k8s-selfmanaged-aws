@@ -1,0 +1,7 @@
+bastion_host: "{{ lookup('env', 'BASTION_IP') }}"
+ssh_key: "{{ lookup('env', 'SSH_KEY') | default('~/.ssh/labsuser.pem', true) }}"
+
+ansible_ssh_private_key_file: "{{ ssh_key }}"
+ansible_ssh_common_args: >-
+  -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null
+  -o ProxyCommand="ssh -i {{ ssh_key }} -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -W %h:%p -q ec2-user@{{ bastion_host }}"

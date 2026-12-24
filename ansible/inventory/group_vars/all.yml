@@ -1,0 +1,26 @@
+---
+# Settings shared by every playbook.
+
+# Kubernetes
+k8s_repo_version: v1.37
+pod_cidr: 10.244.0.0/16
+calico_version: v3.33.1
+
+# NLB address and port of the API server: terraform output -raw api_endpoint
+#   export API_ENDPOINT=$(terraform output -raw api_endpoint)
+api_endpoint: "{{ lookup('env', 'API_ENDPOINT') }}"
+
+# etcd member list built from the [etcd] group, for example:
+#   etcd-1=https://10.0.1.10:2380,etcd-2=https://10.0.2.10:2380,...
+etcd_initial_cluster: >-
+  {% for h in groups['etcd'] %}{{ h }}=https://{{ hostvars[h].ansible_host }}:2380{{ ',' if not loop.last else '' }}{% endfor %}
+
+# etcd client settings used by crictl exec ... etcdctl
+etcd_certs: >-
+  --cacert /etc/kubernetes/pki/etcd/ca.crt
+  --cert /etc/kubernetes/pki/etcd/server.crt
+  --key /etc/kubernetes/pki/etcd/server.key
+
+# Certificates and keys travel between nodes through this folder on your machine.
+# It is listed in .gitignore. Never commit it.
+artifacts_dir: "{{ inventory_dir }}/../.artifacts"
