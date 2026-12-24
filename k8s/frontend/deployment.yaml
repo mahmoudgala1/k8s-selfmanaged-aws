@@ -1,0 +1,58 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: frontend-deployment
+  labels:
+    app: frontend
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: frontend
+  template:
+    metadata:
+      labels:
+        app: frontend
+    spec:
+      tolerations:
+        - key: "project"
+          operator: "Equal"
+          value: "demo"
+          effect: "NoSchedule"
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: project
+                    operator: In
+                    values:
+                      - demo
+      initContainers:
+        - name: fetch-index
+          image: alpine/git
+          command:
+            - sh
+            - -c
+            - "git clone https://github.com/mahmoudgala1/phishing-app.git /tmp/repo && cp /tmp/repo/html/index.html /usr/share/nginx/html/index.html"
+          volumeMounts:
+            - name: frontend-storage
+              mountPath: /usr/share/nginx/html
+      containers:
+        - name: nginx
+          image: nginx:latest
+          ports:
+            - containerPort: 80
+          volumeMounts:
+            - name: frontend-storage
+              mountPath: /usr/share/nginx/html
+            - name: nginx-config-volume
+              mountPath: /etc/nginx/conf.d/default.conf
+              subPath: default.conf
+      volumes:
+        - name: frontend-storage
+          persistentVolumeClaim:
+            claimName: frontend-pvc
+        - name: nginx-config-volume
+          configMap:
+            name: nginx-config
