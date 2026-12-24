@@ -5,10 +5,10 @@ metadata:
   name: phishing-app-role
 rules:
   - apiGroups: [""]
-    resources: ["pods", "services", "persistentvolumeclaims", "secrets", "configmaps"]
+    resources: ["pods", "pods/log", "services", "persistentvolumeclaims", "secrets", "configmaps"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
   - apiGroups: ["apps"]
-    resources: ["deployments"]
+    resources: ["deployments", "statefulsets", "replicasets"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
   - apiGroups: ["networking.k8s.io"]
     resources: ["networkpolicies", "ingresses"]

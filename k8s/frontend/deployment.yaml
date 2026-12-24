@@ -17,7 +17,7 @@ spec:
       tolerations:
         - key: "project"
           operator: "Equal"
-          value: "demo"
+          value: "phishing"
           effect: "NoSchedule"
       affinity:
         nodeAffinity:
@@ -27,7 +27,7 @@ spec:
                   - key: project
                     operator: In
                     values:
-                      - demo
+                      - phishing
       initContainers:
         - name: fetch-index
           image: alpine/git
