@@ -1,0 +1,138 @@
+---
+- name: Prepare all nodes for Kubernetes
+  hosts: k8s
+  become: true
+
+  tasks:
+    - name: Set the hostname
+      ansible.builtin.hostname:
+        name: "{{ inventory_hostname }}"
+
+    - name: Turn swap off now
+      ansible.builtin.command: swapoff -a
+      changed_when: false
+
+    - name: Keep swap off after a reboot
+      ansible.builtin.replace:
+        path: /etc/fstab
+        regexp: '^([^#].*\sswap\s.*)$'
+        replace: '# \1'
+
+    - name: Load kernel modules at every boot
+      ansible.builtin.copy:
+        dest: /etc/modules-load.d/k8s.conf
+        content: |
+          overlay
+          br_netfilter
+        mode: "0644"
+
+    - name: Load kernel modules now
+      community.general.modprobe:
+        name: "{{ item }}"
+        state: present
+      loop:
+        - overlay
+        - br_netfilter
+
+    - name: Set the network options Kubernetes needs
+      ansible.posix.sysctl:
+        name: "{{ item.key }}"
+        value: "{{ item.value }}"
+        sysctl_file: /etc/sysctl.d/k8s.conf
+        reload: true
+        state: present
+      loop:
+        - { key: net.ipv4.ip_forward, value: "1" }
+        - { key: net.bridge.bridge-nf-call-iptables, value: "1" }
+
+    - name: Install containerd and networking tools
+      ansible.builtin.dnf:
+        name:
+          - containerd
+          - iptables-nft
+          - socat
+          - ethtool
+          - iproute-tc
+          - conntrack-tools
+        state: present
+
+    - name: Make sure the containerd config folder exists
+      ansible.builtin.file:
+        path: /etc/containerd
+        state: directory
+        mode: "0755"
+
+    - name: Check whether containerd already has a full config
+      ansible.builtin.command: grep -q SystemdCgroup /etc/containerd/config.toml
+      register: containerd_cfg
+      failed_when: false
+      changed_when: false
+
+    - name: Generate the default containerd config
+      ansible.builtin.shell: containerd config default > /etc/containerd/config.toml
+      when: containerd_cfg.rc != 0
+
+    - name: Use the systemd cgroup driver
+      ansible.builtin.replace:
+        path: /etc/containerd/config.toml
+        regexp: 'SystemdCgroup = false'
+        replace: 'SystemdCgroup = true'
+      notify: Restart containerd
+
+    - name: Enable and start containerd
+      ansible.builtin.systemd:
+        name: containerd
+        enabled: true
+        state: started
+
+    - name: Add the Kubernetes package repository
+      ansible.builtin.yum_repository:
+        name: kubernetes
+        description: Kubernetes
+        baseurl: "https://pkgs.k8s.io/core:/stable:/{{ k8s_repo_version }}/rpm/"
+        gpgcheck: true
+        gpgkey: "https://pkgs.k8s.io/core:/stable:/{{ k8s_repo_version }}/rpm/repodata/repomd.xml.key"
+        exclude:
+          - kubelet
+          - kubeadm
+          - kubectl
+          - cri-tools
+          - kubernetes-cni
+
+    - name: Install kubelet, kubeadm, kubectl and crictl
+      ansible.builtin.dnf:
+        name:
+          - kubelet
+          - kubeadm
+          - kubectl
+          - cri-tools
+        state: present
+        disable_excludes: kubernetes
+
+    - name: Enable kubelet (it restarts until kubeadm configures it)
+      ansible.builtin.systemd:
+        name: kubelet
+        enabled: true
+
+    - name: Point crictl at containerd
+      ansible.builtin.copy:
+        dest: /etc/crictl.yaml
+        content: |
+          runtime-endpoint: unix:///run/containerd/containerd.sock
+          image-endpoint: unix:///run/containerd/containerd.sock
+        mode: "0644"
+
+    - name: Read the installed kubeadm version
+      ansible.builtin.command: kubeadm version -o short
+      register: kubeadm_version
+      changed_when: false
+
+    - name: Show the version
+      ansible.builtin.debug:
+        msg: "{{ inventory_hostname }} has kubeadm {{ kubeadm_version.stdout }}"
+
+  handlers:
+    - name: Restart containerd
+      ansible.builtin.systemd:
+        name: containerd
+        state: restarted
