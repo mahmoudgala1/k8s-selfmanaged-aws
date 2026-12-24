@@ -1,0 +1,48 @@
+---
+# Step 4 of the build: join the workers.
+
+- name: Create a join command on the first control plane
+  hosts: control_plane[0]
+  become: true
+
+  tasks:
+    - name: Create a new join command (tokens expire after 24 hours)
+      ansible.builtin.command: kubeadm token create --print-join-command
+      register: join_cmd
+      changed_when: false
+
+    - name: Remember it for the workers
+      ansible.builtin.set_fact:
+        worker_join_command: "{{ join_cmd.stdout }}"
+
+- name: Join the workers
+  hosts: workers
+  become: true
+
+  tasks:
+    - name: Join the cluster
+      ansible.builtin.command: "{{ hostvars[groups['control_plane'][0]].worker_join_command }}"
+      args:
+        creates: /etc/kubernetes/kubelet.conf
+
+- name: Label the workers
+  hosts: control_plane[0]
+  become: true
+  environment:
+    KUBECONFIG: /etc/kubernetes/admin.conf
+
+  tasks:
+    - name: Wait until each worker is registered
+      ansible.builtin.command: "kubectl get node {{ item }}"
+      register: node_seen
+      until: node_seen.rc == 0
+      retries: 24
+      delay: 5
+      changed_when: false
+      loop: "{{ groups['workers'] }}"
+
+    - name: Show the worker role in kubectl get nodes
+      ansible.builtin.command: "kubectl label node {{ item }} node-role.kubernetes.io/worker= --overwrite"
+      loop: "{{ groups['workers'] }}"
+      register: label_result
+      changed_when: "'labeled' in label_result.stdout"

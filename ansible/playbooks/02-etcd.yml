@@ -1,0 +1,163 @@
+---
+# Step 2 of the build: create the 3-node external etcd cluster.
+# Same work as steps 2 to 6 of the manual guide.
+
+- name: Build the etcd cluster
+  hosts: etcd
+  become: true
+
+  tasks:
+    # ---- let kubelet start etcd as a static pod ----
+    - name: Create the folders kubelet and kubeadm need
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        mode: "0755"
+      loop:
+        - /etc/systemd/system/kubelet.service.d
+        - /etc/kubernetes/manifests
+        - /etc/kubernetes/pki/etcd
+
+    - name: Write the stand-alone kubelet config
+      ansible.builtin.template:
+        src: kubelet-etcd.yaml.j2
+        dest: /etc/kubernetes/kubelet-etcd.yaml
+        mode: "0644"
+      notify: Restart kubelet
+
+    - name: Run kubelet with that config (etcd nodes are not cluster nodes)
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/kubelet.service.d/20-etcd-service-manager.conf
+        content: |
+          [Service]
+          ExecStart=
+          ExecStart=/usr/bin/kubelet --config=/etc/kubernetes/kubelet-etcd.yaml
+          Restart=always
+        mode: "0644"
+      notify: Restart kubelet
+
+    - name: Apply the kubelet changes now
+      ansible.builtin.meta: flush_handlers
+
+    - name: Make sure kubelet is running
+      ansible.builtin.systemd:
+        name: kubelet
+        enabled: true
+        state: started
+
+    # ---- etcd CA: created once, then shared ----
+    - name: Write the kubeadm config for this etcd member
+      ansible.builtin.template:
+        src: etcd-kubeadm.yaml.j2
+        dest: /etc/kubernetes/etcd-kubeadm.yaml
+        mode: "0600"
+
+    - name: Create the etcd CA on the first etcd node
+      ansible.builtin.command: kubeadm init phase certs etcd-ca --config /etc/kubernetes/etcd-kubeadm.yaml
+      args:
+        creates: /etc/kubernetes/pki/etcd/ca.crt
+      when: inventory_hostname == groups['etcd'][0]
+
+    - name: Download the CA files to your machine (temporary)
+      ansible.builtin.fetch:
+        src: "/etc/kubernetes/pki/etcd/{{ item.file }}"
+        dest: "{{ artifacts_dir }}/{{ item.name }}"
+        flat: true
+      loop:
+        - { file: ca.crt, name: etcd-ca.crt }
+        - { file: ca.key, name: etcd-ca.key }
+      when: inventory_hostname == groups['etcd'][0]
+
+    - name: Copy the CA to the other etcd nodes
+      ansible.builtin.copy:
+        src: "{{ artifacts_dir }}/{{ item.name }}"
+        dest: "/etc/kubernetes/pki/etcd/{{ item.file }}"
+        mode: "{{ item.mode }}"
+      loop:
+        - { file: ca.crt, name: etcd-ca.crt, mode: "0644" }
+        - { file: ca.key, name: etcd-ca.key, mode: "0600" }
+      when: inventory_hostname != groups['etcd'][0]
+
+    # ---- certificates and the etcd static pod ----
+    - name: Create this member's certificates
+      ansible.builtin.command: "kubeadm init phase certs {{ item.phase }} --config /etc/kubernetes/etcd-kubeadm.yaml"
+      args:
+        creates: "{{ item.creates }}"
+      loop:
+        - { phase: etcd-server, creates: /etc/kubernetes/pki/etcd/server.crt }
+        - { phase: etcd-peer, creates: /etc/kubernetes/pki/etcd/peer.crt }
+        - { phase: etcd-healthcheck-client, creates: /etc/kubernetes/pki/etcd/healthcheck-client.crt }
+        - { phase: apiserver-etcd-client, creates: /etc/kubernetes/pki/apiserver-etcd-client.crt }
+
+    - name: Start etcd (kubelet runs it from the manifest)
+      ansible.builtin.command: kubeadm init phase etcd local --config /etc/kubernetes/etcd-kubeadm.yaml
+      args:
+        creates: /etc/kubernetes/manifests/etcd.yaml
+
+    # ---- wait until the cluster is healthy ----
+    - name: Wait until every etcd member is healthy
+      ansible.builtin.shell: >-
+        crictl exec $(crictl ps -q --name etcd)
+        etcdctl {{ etcd_certs }} --endpoints https://127.0.0.1:2379
+        endpoint health --cluster
+      register: etcd_health
+      until: etcd_health.rc == 0
+      retries: 60
+      delay: 5
+      changed_when: false
+
+    - name: Show the members and the leader
+      ansible.builtin.shell: >-
+        crictl exec $(crictl ps -q --name etcd)
+        etcdctl {{ etcd_certs }} --endpoints https://127.0.0.1:2379
+        endpoint status --cluster -w table
+      register: etcd_status
+      changed_when: false
+      when: inventory_hostname == groups['etcd'][0]
+
+    - name: Print the table
+      ansible.builtin.debug:
+        msg: "{{ etcd_status.stdout_lines }}"
+      when: inventory_hostname == groups['etcd'][0]
+
+    - name: Download the API server's etcd client certificate (temporary)
+      ansible.builtin.fetch:
+        src: "/etc/kubernetes/pki/{{ item }}"
+        dest: "{{ artifacts_dir }}/{{ item }}"
+        flat: true
+      loop:
+        - apiserver-etcd-client.crt
+        - apiserver-etcd-client.key
+      when: inventory_hostname == groups['etcd'][0]
+
+  handlers:
+    - name: Restart kubelet
+      ansible.builtin.systemd:
+        name: kubelet
+        state: restarted
+        daemon_reload: true
+
+# The first control plane needs the CA and client certificate to reach etcd.
+- name: Give the first control plane its etcd client certificates
+  hosts: control_plane[0]
+  become: true
+
+  tasks:
+    - name: Create the certificate folders
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        mode: "0755"
+      loop:
+        - /etc/kubernetes/pki
+        - /etc/kubernetes/pki/etcd
+
+    - name: Copy the etcd CA and the client certificate
+      ansible.builtin.copy:
+        src: "{{ artifacts_dir }}/{{ item.src }}"
+        dest: "{{ item.dest }}"
+        mode: "{{ item.mode }}"
+      loop:
+        - { src: etcd-ca.crt, dest: /etc/kubernetes/pki/etcd/ca.crt, mode: "0644" }
+        - { src: apiserver-etcd-client.crt, dest: /etc/kubernetes/pki/apiserver-etcd-client.crt, mode: "0644" }
+        - { src: apiserver-etcd-client.key, dest: /etc/kubernetes/pki/apiserver-etcd-client.key, mode: "0600" }

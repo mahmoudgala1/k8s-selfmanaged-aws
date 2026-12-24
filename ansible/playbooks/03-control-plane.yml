@@ -1,0 +1,111 @@
+---
+# Step 3 of the build: create the cluster on cp-1, install Calico, join cp-2.
+# Needs: export API_ENDPOINT=$(terraform output -raw api_endpoint)
+
+- name: Create the cluster on the first control plane
+  hosts: control_plane[0]
+  become: true
+  environment:
+    KUBECONFIG: /etc/kubernetes/admin.conf
+
+  tasks:
+    - name: Check that the API endpoint is set
+      ansible.builtin.assert:
+        that: api_endpoint | length > 0
+        fail_msg: "Run: export API_ENDPOINT=$(terraform output -raw api_endpoint)"
+
+    - name: Check that the etcd client certificates are in place
+      ansible.builtin.stat:
+        path: /etc/kubernetes/pki/apiserver-etcd-client.crt
+      register: etcd_client_cert
+      failed_when: not etcd_client_cert.stat.exists
+
+    - name: Write the kubeadm config (NLB endpoint and external etcd)
+      ansible.builtin.template:
+        src: kubeadm-config.yaml.j2
+        dest: /etc/kubernetes/kubeadm-config.yaml
+        mode: "0600"
+
+    - name: Initialise the cluster
+      ansible.builtin.command: kubeadm init --config /etc/kubernetes/kubeadm-config.yaml --upload-certs
+      args:
+        creates: /etc/kubernetes/admin.conf
+
+    - name: Create the kubectl folder for the login user
+      ansible.builtin.file:
+        path: "/home/{{ ansible_user }}/.kube"
+        state: directory
+        owner: "{{ ansible_user }}"
+        group: "{{ ansible_user }}"
+        mode: "0700"
+
+    - name: Give the login user kubectl access
+      ansible.builtin.copy:
+        src: /etc/kubernetes/admin.conf
+        dest: "/home/{{ ansible_user }}/.kube/config"
+        remote_src: true
+        owner: "{{ ansible_user }}"
+        group: "{{ ansible_user }}"
+        mode: "0600"
+
+    - name: Download the Calico manifest
+      ansible.builtin.get_url:
+        url: "https://raw.githubusercontent.com/projectcalico/calico/{{ calico_version }}/manifests/calico.yaml"
+        dest: /root/calico.yaml
+        mode: "0644"
+
+    - name: Switch Calico from IP-in-IP to VXLAN
+      ansible.builtin.shell: |
+        sed -i '/name: CALICO_IPV4POOL_IPIP/{n;s/"Always"/"Never"/}' /root/calico.yaml
+        sed -i '/name: CALICO_IPV4POOL_VXLAN/{n;s/"Never"/"Always"/}' /root/calico.yaml
+      changed_when: false
+
+    - name: Install Calico
+      ansible.builtin.command: kubectl apply -f /root/calico.yaml
+      register: calico_apply
+      changed_when: "'created' in calico_apply.stdout or 'configured' in calico_apply.stdout"
+
+    - name: Create a join command for new nodes
+      ansible.builtin.command: kubeadm token create --print-join-command
+      register: join_cmd
+      changed_when: false
+
+    - name: Upload the control-plane certificates and read the key
+      ansible.builtin.command: kubeadm init phase upload-certs --upload-certs --config /etc/kubernetes/kubeadm-config.yaml
+      register: upload_certs
+      changed_when: false
+
+    - name: Remember the join details for the next play
+      ansible.builtin.set_fact:
+        join_command: "{{ join_cmd.stdout }}"
+        certificate_key: "{{ upload_certs.stdout_lines[-1] }}"
+
+- name: Join the other control planes
+  hosts: control_plane[1:]
+  become: true
+
+  tasks:
+    - name: Join as a control plane
+      ansible.builtin.command: >-
+        {{ hostvars[groups['control_plane'][0]].join_command }}
+        --control-plane
+        --certificate-key {{ hostvars[groups['control_plane'][0]].certificate_key }}
+      args:
+        creates: /etc/kubernetes/manifests/kube-apiserver.yaml
+
+    - name: Create the kubectl folder for the login user
+      ansible.builtin.file:
+        path: "/home/{{ ansible_user }}/.kube"
+        state: directory
+        owner: "{{ ansible_user }}"
+        group: "{{ ansible_user }}"
+        mode: "0700"
+
+    - name: Give the login user kubectl access
+      ansible.builtin.copy:
+        src: /etc/kubernetes/admin.conf
+        dest: "/home/{{ ansible_user }}/.kube/config"
+        remote_src: true
+        owner: "{{ ansible_user }}"
+        group: "{{ ansible_user }}"
+        mode: "0600"
