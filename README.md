@@ -12,7 +12,7 @@ Everything is automated in three layers:
 |---|---|---|---|
 | Infrastructure | Terraform | VPC, subnets, NAT, security groups, 8 EC2 instances, NLB, ALB, bastion | [terraform/](terraform/README.md) |
 | Cluster | Ansible + kubeadm | Prepares nodes, builds etcd, control planes and workers | [ansible/](ansible/README.md) |
-| Application | kubectl and YAML | Frontend, backend and database tiers, storage, Ingress, RBAC | [k8s/](k8s/README.md) |
+| Application | kubectl and YAML | Frontend, backend and database tiers, storage, Ingress, NetworkPolicies, RBAC | [k8s/](k8s/README.md) |
 
 ## Repository layout
 
@@ -31,6 +31,7 @@ Everything is automated in three layers:
 │   ├── namespace.yaml
 │   ├── ingress.yaml
 │   ├── frontend/  backend/  database/
+│   ├── network-policies/
 │   ├── roles/  cluster-roles/
 │   └── README.md
 └── docs/
@@ -68,6 +69,7 @@ A three-tier application in its own namespace:
 - **Backend:** Deployment, Service and Secret
 - **Database:** StatefulSet, Service and Secret
 - **Ingress:** routes outside traffic through the ALB to the frontend
+- **NetworkPolicies:** default deny, DNS allowed, and only frontend to backend and backend to database allowed (7 policies)
 - **RBAC:** a namespaced Role and RoleBinding, plus a ClusterRole and ClusterRoleBinding for PersistentVolumes
 
 ```
@@ -124,6 +126,13 @@ When it works, `kubectl get nodes` shows 4 `Ready` nodes, and `terraform output 
 | TCP 179, UDP 4789 | Calico BGP, VXLAN | cluster nodes |
 | TCP 31080 | app NodePort | ALB only |
 | TCP 80 | ALB listener | Internet |
+
+## Tested failure scenarios
+
+- Stop one etcd node: the cluster keeps working and a new leader is elected if needed.
+- Stop one control plane: `kubectl` keeps working through the NLB and the other API server.
+- Stop one worker: its pods are rescheduled on the other worker.
+- etcd backup with `etcdctl snapshot save`.
 
 ## Cost and cleanup
 
