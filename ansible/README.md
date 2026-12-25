@@ -11,15 +11,6 @@ jumping through the bastion host, which only forwards SSH.
 your machine --SSH--> bastion (public) --SSH--> etcd, control plane and worker nodes (private)
 ```
 
-## Status
-
-- [ ] `01-prepare-nodes.yml` tested
-- [ ] `02-etcd.yml` tested
-- [ ] `03-control-plane.yml` tested
-- [ ] `04-workers.yml` tested
-- [ ] `05-verify.yml` tested
-- [ ] `site.yml` builds a working cluster from scratch
-
 ## Folder structure
 
 ```
@@ -46,7 +37,7 @@ ansible/
 
 ## Prerequisites
 
-- Infrastructure created with Terraform (`terraform apply` in the repo root), then about 5 minutes for the servers to boot
+- Infrastructure created with [Terraform](../terraform/README.md) (`terraform apply` in `terraform/`), then about 5 minutes for the servers to boot
 - Linux, macOS or WSL on your machine (Ansible does not run natively on Windows)
 - The private key of the EC2 key pair used by Terraform (`key_name`, default `vockey`)
 - Ansible installed with its collections:
@@ -60,13 +51,15 @@ Installing only `ansible-core` is not enough.
 
 ## Configuration
 
-Set three environment variables before running anything:
+Set three environment variables before running anything. The `terraform output` commands must run in the `terraform/` folder:
 
 ```bash
+cd terraform
 export BASTION_IP=$(terraform output -raw bastion_public_ip)
 export API_ENDPOINT=$(terraform output -raw api_endpoint)
 export SSH_KEY=~/.ssh/labsuser.pem
 chmod 400 $SSH_KEY
+cd ../ansible
 ```
 
 | Variable | Used for | Where it is read |
@@ -102,7 +95,6 @@ If you change the IPs or `worker_count` in Terraform, change `hosts.ini` to matc
 Run everything from inside the `ansible/` folder.
 
 ```bash
-cd ansible
 ansible all -m ping                       # every node should answer "pong"
 ansible-playbook site.yml                 # build the whole cluster
 ```
@@ -116,18 +108,6 @@ ansible-playbook playbooks/03-control-plane.yml
 ansible-playbook playbooks/04-workers.yml
 ansible-playbook playbooks/05-verify.yml
 ```
-
-Useful options:
-
-```bash
-ansible-playbook playbooks/01-prepare-nodes.yml --syntax-check
-ansible-playbook playbooks/01-prepare-nodes.yml --check       # dry run
-ansible-playbook playbooks/01-prepare-nodes.yml --limit etcd  # one group only
-ansible-playbook site.yml -v                                  # more detail (-vvv for SSH debugging)
-```
-
-The playbooks are idempotent. Each task checks the current state first, so a second run should show
-almost no `changed` tasks, and you can re-run after fixing an error.
 
 ## Playbooks
 
@@ -189,34 +169,7 @@ kubectl get pods -A              # coredns, calico, kube-proxy, apiserver, sched
 
 There are no etcd pods in the list, because etcd runs outside the cluster on its own nodes.
 
-## Security notes
+## After the cluster is built
 
-- **`.artifacts/`**: while playbook 02 runs, the etcd CA key and client key pass through
-  `ansible/.artifacts/` on your machine. It is in `.gitignore`. Never commit it, and delete it when you finish.
-- **`host_key_checking = False`** and the `UserKnownHostsFile=/dev/null` options are for a lab where servers are
-  recreated often. Do not use them in production.
-- Set Terraform's `admin_cidr` to your own IP (`x.x.x.x/32`) instead of the default `0.0.0.0/0`.
-- Keep the SSH private key out of the repository. The repo root `.gitignore` should include `*.pem`.
+Deploy the application with the manifests in [`../k8s`](../k8s/README.md).
 
-## Troubleshooting
-
-| Symptom | Likely cause | Fix |
-|---|---|---|
-| `ping` fails or hangs | Wrong `BASTION_IP`, key, or `admin_cidr` blocks your IP | Test: `ssh -i $SSH_KEY ec2-user@$BASTION_IP`, then hop to a node |
-| `Could not find or access ... .j2` | Template missing or misnamed | Keep the three files in `playbooks/templates/` with the `.j2` ending |
-| `'api_endpoint' is undefined` or the assert fails | `API_ENDPOINT` not exported | `export API_ENDPOINT=$(terraform output -raw api_endpoint)` |
-| `k8s_repo_version is undefined` | `inventory/group_vars/all.yml` missing | Restore it next to `hosts.ini` |
-| `couldn't resolve module/action 'ansible.posix.sysctl'` | Only `ansible-core` installed | `pip install ansible` |
-| 02 waits a long time on "Wait until every etcd member is healthy" | etcd image still pulling, or port 2380 blocked | Check security groups and `journalctl -u kubelet` on the etcd node |
-| 03 `kubeadm init` times out | NLB target not healthy yet, or etcd unreachable | Check NLB target health and that cp-1 can reach etcd on 2379 |
-| Calico manifest download fails | No outbound internet from cp-1 | Check the NAT gateway and route table |
-| Join fails with an expired token or key | Token (24 h) or certificate key (2 h) expired | Run `03` or `04` again to create new ones |
-
-To start over, run `terraform destroy` and `terraform apply`, or run `kubeadm reset -f` on a node and delete its
-`/etc/kubernetes` and `/var/lib/etcd` folders.
-
-## Next steps
-
-- Deploy the three-tier application (Deployments, StatefulSet, Secrets, Ingress, Network Policies, RBAC)
-- Scheduled etcd snapshots copied to S3
-- Convert the playbooks into roles
