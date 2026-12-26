@@ -79,6 +79,80 @@ terraform apply -var admin_cidr="203.0.113.5/32" -var worker_count=2
 | `private_ips` | Private IP of each server |
 | `instance_ids` | Instance ID of each server |
 
+## Deployed resources (AWS console)
+
+What `terraform apply` created, as it appears in the AWS console.
+
+### Network
+
+**VPC**
+
+<img src="../docs/images/aws/k8s-vpc.png" alt="VPC" width="900">
+
+`k8s-lab` with the CIDR `10.0.0.0/16`.
+
+**Subnets**
+
+<img src="../docs/images/aws/k8s-subnets.png" alt="Subnets" width="900">
+
+5 subnets: 3 private (one per AZ) and 2 public.
+
+**Internet gateway**
+
+<img src="../docs/images/aws/k8s-igw.png" alt="Internet gateway" width="900">
+
+Attached to the VPC. Public subnets route to it.
+
+**NAT gateway**
+
+<img src="../docs/images/aws/k8s-nat.png" alt="NAT gateway" width="900">
+
+One NAT gateway with an Elastic IP, in the first public subnet. It gives the private servers outbound internet access.
+
+**Route tables**
+
+<img src="../docs/images/aws/k8s-rt.png" alt="Route tables" width="900">
+
+The public table sends `0.0.0.0/0` to the Internet gateway and the private table sends it to the NAT gateway.
+
+### Security
+
+**Security groups**
+
+<img src="../docs/images/aws/k8s-sg.png" alt="Security groups" width="900">
+
+One group per role: bastion, ALB, etcd, control plane and worker.
+
+**Key pair**
+
+<img src="../docs/images/aws/k8s-key.png" alt="Key pair" width="900">
+
+The EC2 key pair used for SSH to the bastion and the nodes.
+
+### Compute
+
+**Instances**
+
+<img src="../docs/images/aws/k8s-nodes.png" alt="Instances" width="900">
+
+8 instances: etcd-1, etcd-2, etcd-3, cp-1, cp-2, worker-1, worker-2 and the bastion.
+
+### Load balancing
+
+**Load balancers**
+
+<img src="../docs/images/aws/k8s-lb.png" alt="Load balancers" width="900">
+
+`k8s-api` is the internal Network Load Balancer for the API server (`:6443`). `k8s-app` is the internet-facing Application Load Balancer (`:80`).
+
+**Target groups**
+
+<img src="../docs/images/aws/k8s-tg.png" alt="Target groups" width="900">
+
+`k8s-api` targets the two control planes on TCP 6443. `k8s-app` targets the workers on NodePort 31080.
+
+> Before publishing screenshots, check them for anything private: the AWS account ID, public IP addresses and any key names you would rather not share.
+
 ## Network rules
 
 | Rule | Port | Allowed from |
@@ -96,13 +170,6 @@ terraform apply -var admin_cidr="203.0.113.5/32" -var worker_count=2
 
 All security groups allow outbound traffic. Private servers reach the internet through the NAT gateway.
 
-## Design notes
-
-- **NLB with client IP preservation off:** if it is on, a control plane that calls the NLB can be routed back to itself and the connection hangs.
-- **ALB target health:** targets show unhealthy until something listens on `node_port`. The health check accepts 200 to 404, so a running ingress controller with no route yet counts as healthy.
-- **Servers ignore AMI and user-data changes** (`ignore_changes`), so a newer AMI or an edited script does not replace running servers.
-- **`key_name` changes replace servers.** Run `terraform plan` and read it before applying.
-
 ## Cost and cleanup
 
 The NAT gateway and both load balancers bill hourly while they exist, even if all servers are stopped.
@@ -118,4 +185,3 @@ terraform destroy
 | `main.tf` | Everything above, in one file |
 | `.terraform.lock.hcl` | Pins the provider version (commit it) |
 | `terraform.tfstate*` | Local state. **Never commit it** |
-

@@ -44,16 +44,16 @@ k8s/
 
 ## What each part does
 
-| Folder or file | Kind | Purpose |
-|---|---|---|
-| `namespace.yaml` | Namespace | Isolates the application's resources |
-| `ingress.yaml` | Ingress | Routes outside HTTP traffic to the frontend service |
-| `frontend/` | Deployment, Service, ConfigMap, PV, PVC | The web tier. The ConfigMap holds its configuration, and the PV and claim provide storage |
-| `backend/` | Deployment, Service, Secret | The API tier. The Secret holds its sensitive settings |
-| `database/` | StatefulSet, Service, Secret | The data tier. A StatefulSet gives the database a stable identity and storage |
-| `network-policies/` | NetworkPolicy (7) | Default deny, then only the traffic paths the application needs (see below) |
-| `roles/` | Role, RoleBinding | Permissions inside the namespace |
-| `cluster-roles/` | ClusterRole, ClusterRoleBinding | Permissions on PersistentVolumes, which are cluster-wide |
+| Folder or file      | Kind                                    | Purpose                                                                                   |
+| ------------------- | --------------------------------------- | ----------------------------------------------------------------------------------------- |
+| `namespace.yaml`    | Namespace                               | Isolates the application's resources                                                      |
+| `ingress.yaml`      | Ingress                                 | Routes outside HTTP traffic to the frontend service                                       |
+| `frontend/`         | Deployment, Service, ConfigMap, PV, PVC | The web tier. The ConfigMap holds its configuration, and the PV and claim provide storage |
+| `backend/`          | Deployment, Service, Secret             | The API tier. The Secret holds its sensitive settings                                     |
+| `database/`         | StatefulSet, Service, Secret            | The data tier. A StatefulSet gives the database a stable identity and storage             |
+| `network-policies/` | NetworkPolicy (7)                       | Default deny, then only the traffic paths the application needs (see below)               |
+| `roles/`            | Role, RoleBinding                       | Permissions inside the namespace                                                          |
+| `cluster-roles/`    | ClusterRole, ClusterRoleBinding         | Permissions on PersistentVolumes, which are cluster-wide                                  |
 
 ### Traffic flow
 
@@ -68,15 +68,15 @@ Each tier is reached through its own Service, so pods can be replaced without ch
 Pod networking is open by default. These policies start from "deny everything" and then allow only the
 paths in the flow above. Each connection needs two policies, one on the sender (egress) and one on the receiver (ingress).
 
-| Policy | Purpose |
-|---|---|
-| `deny-all.yaml` | Default deny: blocks all ingress and egress for pods in the namespace |
-| `allow-dns.yaml` | Lets pods look up service names through the cluster DNS (port 53). Without it nothing can resolve a Service name |
-| `frontend-ingress.yaml` | Lets outside traffic (from the ingress controller) reach the frontend |
-| `frontend-to-backend-egress.yaml` | Lets frontend pods send traffic to the backend |
-| `frontend-to-backend-ingress.yaml` | Lets backend pods accept traffic from the frontend only |
-| `backend-to-db-egress.yaml` | Lets backend pods send traffic to the database |
-| `backend-to-db-ingress.yaml` | Lets the database accept traffic from the backend only, so the frontend cannot reach it |
+| Policy                             | Purpose                                                                                                          |
+| ---------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `deny-all.yaml`                    | Default deny: blocks all ingress and egress for pods in the namespace                                            |
+| `allow-dns.yaml`                   | Lets pods look up service names through the cluster DNS (port 53). Without it nothing can resolve a Service name |
+| `frontend-ingress.yaml`            | Lets outside traffic (from the ingress controller) reach the frontend                                            |
+| `frontend-to-backend-egress.yaml`  | Lets frontend pods send traffic to the backend                                                                   |
+| `frontend-to-backend-ingress.yaml` | Lets backend pods accept traffic from the frontend only                                                          |
+| `backend-to-db-egress.yaml`        | Lets backend pods send traffic to the database                                                                   |
+| `backend-to-db-ingress.yaml`       | Lets the database accept traffic from the backend only, so the frontend cannot reach it                          |
 
 The purposes above follow the file names. Check the pod selectors and ports inside each file when you change the application.
 The cluster's CNI (Calico) is what enforces these policies.
@@ -118,6 +118,26 @@ kubectl apply -f network-policies/
 
 Replace `phishing-app` and the resource names with the values in your manifests (`kubectl get ns` lists the namespace).
 
+## Application in action
+
+The result after deploying the manifests above.
+
+### Screens
+
+<table>
+  <tr>
+    <td align="center"><img src="../docs/images/k8s/app-screen-1.png" alt="Application screen 1" width="600"><br><sub><b>Screen 1</b><br></sub></td>
+    <td align="center"><img src="../docs/images/k8s/app-screen-2.png" alt="Application screen 2" width="600"><br><sub><b>Screen 2</b><br></sub></td>
+    <td align="center"><img src="../docs/images/k8s/app-screen-3.png" alt="Application screen 3" width="600"><br><sub><b>Screen 3</b><br></sub></td>
+  </tr>
+</table>
+
+### Data in the database
+
+![Database table](../docs/images/k8s/database-table.png)
+
+The table shows the data the backend saved in the StatefulSet database, so it survives a pod restart.
+
 ## Verify
 
 ```bash
@@ -136,10 +156,16 @@ curl -i http://<app_url>                   # terraform output app_url
 
 Test the network policies. Run these from a pod, using a tool that exists in its image (`curl`, `wget` or `nc`):
 
-| From | To | Expected |
-|---|---|---|
-| Outside (ALB address) | frontend | works |
-| frontend pod | backend Service | works |
-| backend pod | database Service | works |
-| frontend pod | database Service | **blocked** (times out) |
-| any pod | a Service name | resolves (allow-dns) |
+| From                  | To               | Expected                |
+| --------------------- | ---------------- | ----------------------- |
+| Outside (ALB address) | frontend         | works                   |
+| frontend pod          | backend Service  | works                   |
+| backend pod           | database Service | works                   |
+| frontend pod          | database Service | **blocked** (times out) |
+| any pod               | a Service name   | resolves (allow-dns)    |
+
+```bash
+kubectl exec -n phishing-app <frontend-pod> -- <tool> <database-service>:<port>    # should time out
+kubectl exec -n phishing-app <backend-pod> -- <tool> <database-service>:<port>     # should connect
+```
+
